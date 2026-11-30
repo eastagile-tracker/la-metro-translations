@@ -135,7 +135,8 @@ class Command(BaseCommand, ConnManagerMixin):
 
     def chain_translations(self, extraction_config):
 
-        translation_configs = TranslationConfig.objects.all()
+        # Languages marked as no longer supported are not translated automatically
+        translation_configs = TranslationConfig.objects.filter(supported=True)
 
         # Only return relevant related objects
         if translation_configs and extraction_config.auto_approve_extractions:

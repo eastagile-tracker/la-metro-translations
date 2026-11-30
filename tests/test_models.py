@@ -109,6 +109,30 @@ class TestDocumentContentSave:
         assert spanish_call.kwargs["approval_status"] == expected_status
 
     @patch(PATCH_GET_BACKEND)
+    def test_unsupported_language_not_translated(self, mock_call_command, document):
+        config = ExtractionConfigFactory()
+        TranslationConfigFactory(config=config, language="spa", supported=False)
+        content = DocumentContentFactory(
+            document=document, approval_status="waiting", markdown="original"
+        )
+        DocumentTranslationFactory(
+            document_content=content, language="eng", approval_status="waiting"
+        )
+
+        content.approval_status = "approved"
+        content.save()
+
+        translated_languages = [
+            c.args[1]
+            for c in mock_call_command().start_job.call_args_list
+            if c.args[0] == "batch_translate"
+        ]
+
+        assert "Spanish" not in translated_languages
+        # Languages that are still supported continue to be translated
+        assert "Vietnamese" in translated_languages
+
+    @patch(PATCH_GET_BACKEND)
     def test_translation_approval_status_defaults_to_waiting_without_language_config(
         self, mock_call_command, document
     ):
@@ -223,6 +247,38 @@ class TestExtractionConfigSave:
             "batch_translate", "Spanish", approval_status="approved"
         )
 
+    @patch(PATCH_GET_BACKEND)
+    def test_catch_up_skips_unsupported_language_configs(
+        self, mock_call_command, document_content
+    ):
+        config = ExtractionConfigFactory(auto_approve_extractions=False)
+        TranslationConfigFactory(
+            config=config, language="spa", auto_approve_translations=True
+        )
+        TranslationConfigFactory(
+            config=config,
+            language="vie",
+            auto_approve_translations=True,
+            supported=False,
+        )
+        waiting_vie = DocumentTranslationFactory(
+            document_content=document_content, language="vie", approval_status="waiting"
+        )
+
+        config.auto_approve_extractions = True
+        config.save()
+
+        mock_call_command().start_job.assert_any_call(
+            "batch_translate", "Spanish", approval_status="approved"
+        )
+        assert not any(
+            c.args[:2] == ("batch_translate", "Vietnamese")
+            for c in mock_call_command().start_job.call_args_list
+        )
+        # Existing waiting translations still follow the auto-approval setting
+        waiting_vie.refresh_from_db()
+        assert waiting_vie.approval_status == "approved"
+
 
 @pytest.mark.django_db
 class TestTranslationConfigSave:
@@ -269,6 +325,35 @@ class TestTranslationConfigSave:
         assert waiting.approval_status == "approved"
         revision.refresh_from_db()
         assert revision.approval_status == "revision"
+
+    @patch(PATCH_GET_BACKEND)
+    def test_catch_up_does_not_translate_unsupported_language(
+        self, mock_call_command, extraction_config, document_content
+    ):
+        lang_config = TranslationConfigFactory(
+            config=extraction_config,
+            language="spa",
+            auto_approve_translations=False,
+            supported=False,
+        )
+        waiting = DocumentTranslationFactory(
+            document_content=document_content, language="spa", approval_status="waiting"
+        )
+
+        lang_config.auto_approve_translations = True
+        lang_config.save()
+
+        assert not any(
+            c.args[0] == "batch_translate"
+            for c in mock_call_command().start_job.call_args_list
+        )
+        # Existing translations are still approved and converted
+        waiting.refresh_from_db()
+        assert waiting.approval_status == "approved"
+        assert (
+            call().start_job("convert_docs")
+            in mock_call_command().start_job.call_args_list
+        )
 
     @patch(PATCH_GET_BACKEND)
     def test_catch_up_does_not_run_when_already_auto_approved(

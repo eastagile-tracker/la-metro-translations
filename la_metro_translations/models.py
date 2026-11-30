@@ -243,6 +243,12 @@ class DocumentContent(AdminDisplayMixin, models.Model):
                         lang_config = config.language_configs.filter(
                             language=language_code
                         ).first()
+
+                        # Don't automatically translate into languages that have
+                        # been marked as no longer supported
+                        if lang_config and not lang_config.supported:
+                            continue
+
                         translation_approval_status = (
                             "approved"
                             if lang_config and lang_config.auto_approve_translations
@@ -588,20 +594,24 @@ class ExtractionConfig(BaseGenericSetting, ClusterableModel):
                 # that also changed language configs. In that case,
                 # TranslationConfig.save() will handle the language catch-up
                 # independently once each child is committed.
+                # Languages marked as no longer supported aren't translated
+                # automatically, but their existing waiting translations still
+                # follow the language's auto-approval setting.
                 for lang_config in TranslationConfig.objects.filter(config=self):
-                    language_display = dict(DocumentTranslation.LANGUAGE_CHOICES)[
-                        lang_config.language
-                    ]
-                    translation_approval_status = (
-                        "approved"
-                        if lang_config.auto_approve_translations
-                        else "waiting"
-                    )
-                    get_backend().start_job(
-                        "batch_translate",
-                        language_display,
-                        approval_status=translation_approval_status,
-                    )
+                    if lang_config.supported:
+                        language_display = dict(DocumentTranslation.LANGUAGE_CHOICES)[
+                            lang_config.language
+                        ]
+                        translation_approval_status = (
+                            "approved"
+                            if lang_config.auto_approve_translations
+                            else "waiting"
+                        )
+                        get_backend().start_job(
+                            "batch_translate",
+                            language_display,
+                            approval_status=translation_approval_status,
+                        )
                     if lang_config.auto_approve_translations:
                         DocumentTranslation.objects.filter(
                             language=lang_config.language,
@@ -644,6 +654,14 @@ class TranslationConfig(Orderable):
         default="mistral-small-latest",
         help_text="The model used to create translations in this language.",
     )
+    supported = models.BooleanField(
+        default=True,
+        help_text=(
+            "Automatically translate documents into this language. Uncheck to "
+            "stop automatic translations into this language without deleting "
+            "its settings or existing translations."
+        ),
+    )
 
     class Meta(Orderable.Meta):
         unique_together = [("config", "language")]
@@ -667,12 +685,17 @@ class TranslationConfig(Orderable):
                 not original.auto_approve_translations
                 and self.auto_approve_translations
             ):
-                language_display = dict(DocumentTranslation.LANGUAGE_CHOICES)[
-                    self.language
-                ]
-                get_backend().start_job(
-                    "batch_translate", language_display, approval_status="approved"
-                )
+                # Languages marked as no longer supported aren't translated
+                # automatically, but existing waiting translations are approved
+                if self.supported:
+                    language_display = dict(DocumentTranslation.LANGUAGE_CHOICES)[
+                        self.language
+                    ]
+                    get_backend().start_job(
+                        "batch_translate",
+                        language_display,
+                        approval_status="approved",
+                    )
                 DocumentTranslation.objects.filter(
                     language=self.language,
                     approval_status="waiting",

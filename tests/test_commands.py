@@ -391,6 +391,33 @@ class TestBatchExtractCommand:
 
     @patch(PATCH_EXTRACT_CALL_COMMAND)
     @patch(PATCH_OCR)
+    def test_does_not_trigger_batch_translate_for_unsupported_language(
+        self,
+        mock_ocr,
+        mock_call_command,
+        document_without_content,
+        extraction_result,
+    ):
+        mock_ocr.return_value = extraction_result
+        config = ExtractionConfigFactory(auto_approve_extractions=True)
+        TranslationConfigFactory(
+            config=config, language="spa", auto_approve_translations=True
+        )
+        TranslationConfigFactory(
+            config=config,
+            language="vie",
+            auto_approve_translations=True,
+            supported=False,
+        )
+
+        run_command("batch_extract")
+
+        mock_call_command.assert_called_once_with(
+            "batch_translate", "Spanish", approval_status="approved"
+        )
+
+    @patch(PATCH_EXTRACT_CALL_COMMAND)
+    @patch(PATCH_OCR)
     def test_does_not_trigger_batch_translate_when_moderated(
         self,
         mock_ocr,
